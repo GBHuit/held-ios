@@ -5,6 +5,7 @@ import SwiftData
 /// totals are introduced here; the figures mirror AttentionEngine.funds.
 public struct FundsView: View {
     @Query(sort: \HeldOrder.orderedAt, order: .reverse) private var orders: [HeldOrder]
+    @EnvironmentObject private var localization: LocalizationCenter
     @State private var expandedCurrencies: Set<String> = []
 
     public init() {}
@@ -18,8 +19,8 @@ public struct FundsView: View {
                     if funds.isEmpty {
                         HeldEmptyView(
                             icon: "shippingbox",
-                            title: "Nothing to account for yet",
-                            message: "When you add an order, Held will show its pending and delivered value in the order’s own currency."
+                            title: L("Nothing to account for yet"),
+                            message: L("When you add an order, Keyvow will show its pending and delivered value in the order’s own currency.")
                         )
                         .frame(minHeight: 360)
                     } else {
@@ -34,7 +35,7 @@ public struct FundsView: View {
                 .padding(.vertical, HeldSpacing.large)
             }
             .heldScreenBackground()
-            .heldNavigationTitle("Funds")
+            .heldNavigationTitle(L("Funds"))
         }
     }
 
@@ -44,23 +45,31 @@ public struct FundsView: View {
 
     private var editorialHeader: some View {
         VStack(alignment: .leading, spacing: HeldSpacing.small) {
-            Text(funds.count > 1 ? "Every currency, kept distinct." : "What’s still on its way.")
+            Text(funds.count > 1 ? L("Every currency, kept distinct.") : L("What’s still on its way."))
                 .heldDisplay(size: 30)
                 .foregroundStyle(HeldColor.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
             if funds.isEmpty {
-                Text("A quiet ledger for money committed to orders and value already received.")
+                Text(L("A quiet ledger for money committed to orders and value already received."))
                     .heldBody()
                     .foregroundStyle(HeldColor.secondaryInk)
             } else {
-                Text("\(orders.count) \(orders.count == 1 ? "order" : "orders") across \(funds.count) \(funds.count == 1 ? "currency" : "currencies"). Amounts are never converted or added across currencies.")
+                Text(L("%1$@ across %2$@. Amounts are never converted or added across currencies.", orderCountText, currencyCountText))
                     .heldBody()
                     .foregroundStyle(HeldColor.secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private var orderCountText: String {
+        L(orders.count == 1 ? "%1$lld order" : "%1$lld orders", Int64(orders.count))
+    }
+
+    private var currencyCountText: String {
+        L(funds.count == 1 ? "%1$lld currency" : "%1$lld currencies", Int64(funds.count))
     }
 
     private func currencyCard(_ fund: CurrencyFunds) -> some View {
@@ -84,14 +93,14 @@ public struct FundsView: View {
                         Text(fund.currency)
                             .font(.headline)
                             .foregroundStyle(HeldColor.accent)
-                        Text(formatMoney(minor: fund.totalMinor, currency: fund.currency))
+                        Text(localization.money(minor: fund.totalMinor, currency: fund.currency))
                             .heldDisplay(size: 28)
                             .foregroundStyle(HeldColor.ink)
-                            .accessibilityLabel("Total \(formatMoney(minor: fund.totalMinor, currency: fund.currency))")
+                            .accessibilityLabel(L("Total %@", localization.money(minor: fund.totalMinor, currency: fund.currency)))
                     }
                     Spacer(minLength: HeldSpacing.small)
                     HeldBadge(
-                        text: "\(rows.count) \(rows.count == 1 ? "order" : "orders")",
+                        text: L(rows.count == 1 ? "%1$lld order" : "%1$lld orders", Int64(rows.count)),
                         tone: .neutral
                     )
                 }
@@ -111,18 +120,45 @@ public struct FundsView: View {
                     )
                 }
 
+                if fund.refundedMinor > 0 || fund.cancelledMinor > 0 {
+                    HStack(alignment: .top, spacing: HeldSpacing.medium) {
+                        valueBlock(
+                            title: "Refunded",
+                            minor: fund.refundedMinor,
+                            currency: fund.currency,
+                            color: HeldColor.secondaryInk
+                        )
+                        valueBlock(
+                            title: "Cancelled",
+                            minor: fund.cancelledMinor,
+                            currency: fund.currency,
+                            color: HeldColor.terracotta
+                        )
+                    }
+                }
+
+                if fund.refundPendingMinor > 0 {
+                    Label(
+                        L("Refund or dispute pending: %1$@. This is unresolved order value, not a confirmed refund.", localization.money(minor: fund.refundPendingMinor, currency: fund.currency)),
+                        systemImage: "arrow.uturn.backward.circle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(HeldColor.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
                 VStack(alignment: .leading, spacing: HeldSpacing.small) {
                     HStack {
-                        Text("Delivered value")
+                        Text(L("Delivered value"))
                             .font(.subheadline)
                             .foregroundStyle(HeldColor.secondaryInk)
                         Spacer()
-                        Text(fund.totalMinor == 0 ? "No value recorded" : percentage(ratio))
+                        Text(fund.totalMinor == 0 ? L("No value recorded") : percentage(ratio))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(HeldColor.ink)
                     }
                     HeldProgressView(value: ratio)
-                        .accessibilityLabel("Delivered value in \(fund.currency)")
+                        .accessibilityLabel(L("Delivered value in %@", fund.currency))
                         .accessibilityValue(percentage(ratio))
                 }
 
@@ -140,7 +176,7 @@ public struct FundsView: View {
                     }
                     .padding(.top, HeldSpacing.small)
                 } label: {
-                    Text("Order breakdown")
+                    Text(L("Order breakdown"))
                         .font(.headline)
                         .foregroundStyle(HeldColor.accent)
                 }
@@ -150,11 +186,19 @@ public struct FundsView: View {
     }
 
     private func valueBlock(title: String, minor: Int64, currency: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: HeldSpacing.extraSmall) {
-            Label(title, systemImage: title == "Pending" ? "clock" : "checkmark.circle")
+        let icon: String
+        switch title {
+        case "Pending": icon = "clock"
+        case "Refunded": icon = "arrow.uturn.backward.circle"
+        case "Cancelled": icon = "xmark.circle"
+        default: icon = "checkmark.circle"
+        }
+
+        return VStack(alignment: .leading, spacing: HeldSpacing.extraSmall) {
+            Label(L(title), systemImage: icon)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(color)
-            Text(formatMoney(minor: minor, currency: currency))
+            Text(localization.money(minor: minor, currency: currency))
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(HeldColor.ink)
                 .minimumScaleFactor(0.75)
@@ -178,16 +222,31 @@ public struct FundsView: View {
                     }
                 }
                 Spacer(minLength: HeldSpacing.small)
-                HeldBadge(text: row.order.fulfillmentStatus.displayLabel, tone: badgeTone(for: row.order))
+                VStack(alignment: .trailing, spacing: HeldSpacing.extraSmall) {
+                    HeldBadge(text: row.order.fulfillmentStatus.displayLabel, tone: badgeTone(for: row.order))
+                    if row.order.resolutionStatus != .none {
+                        HeldBadge(text: row.order.resolutionStatus.displayLabel, tone: .warning)
+                    }
+                }
             }
 
-            Text(formatMoney(minor: row.order.amountMinor, currency: row.order.currencyCode))
+            Text(L("Charged %@", localization.money(minor: row.value.totalMinor, currency: row.order.currencyCode)))
                 .font(.body.weight(.semibold))
                 .foregroundStyle(HeldColor.ink)
 
-            HStack(alignment: .top, spacing: HeldSpacing.medium) {
-                Text("Pending \(formatMoney(minor: row.pendingMinor, currency: row.order.currencyCode))")
-                Text("Delivered \(formatMoney(minor: row.deliveredMinor, currency: row.order.currencyCode))")
+            VStack(alignment: .leading, spacing: HeldSpacing.extraSmall) {
+                Text(L("Pending %@", localization.money(minor: row.value.pendingMinor, currency: row.order.currencyCode)))
+                Text(L("Net delivered %@", localization.money(minor: row.value.deliveredMinor, currency: row.order.currencyCode)))
+                if row.value.refundedMinor > 0 {
+                    Text(L("Refunded %@", localization.money(minor: row.value.refundedMinor, currency: row.order.currencyCode)))
+                }
+                if row.value.cancelledMinor > 0 {
+                    Text(L("Cancelled %@", localization.money(minor: row.value.cancelledMinor, currency: row.order.currencyCode)))
+                }
+                if row.value.refundPendingMinor > 0 {
+                    Text(L("Refund or dispute pending %@", localization.money(minor: row.value.refundPendingMinor, currency: row.order.currencyCode)))
+                        .foregroundStyle(HeldColor.amber)
+                }
             }
             .font(.caption)
             .foregroundStyle(HeldColor.secondaryInk)
@@ -195,24 +254,24 @@ public struct FundsView: View {
 
             VStack(alignment: .leading, spacing: HeldSpacing.extraSmall) {
                 HeldProgressView(value: row.order.progress)
-                    .accessibilityLabel("Fulfillment progress for \(row.order.title)")
+                    .accessibilityLabel(L("Fulfillment progress for %@", row.order.title))
                     .accessibilityValue(percentage(row.order.progress))
-                Text("Fulfillment \(percentage(row.order.progress))")
+                Text(L("Fulfillment %@", percentage(row.order.progress)))
                     .heldCaption()
                     .foregroundStyle(HeldColor.secondaryInk)
             }
 
-            if row.usesPartialFallback {
+            if row.value.usesDeliveryFallback {
                 Label(
-                    "Item allocations are missing or incomplete, so the full order value remains pending.",
+                    L("Item allocations are missing or incomplete. Unknown delivery value remains pending; only explicit item refunds or cancellations are counted."),
                     systemImage: "info.circle"
                 )
                 .font(.caption)
                 .foregroundStyle(HeldColor.amber)
                 .fixedSize(horizontal: false, vertical: true)
-            } else if row.order.fulfillmentStatus == .partiallyShipped {
+            } else if !row.order.items.isEmpty && row.value.deliveredMinor > 0 {
                 Label(
-                    "Delivered value is prorated from exact item amounts and delivered quantities.",
+                    L("Net delivered value is prorated from exact item amounts and quantities, excluding refunded and cancelled lines."),
                     systemImage: "checklist"
                 )
                 .font(.caption)
@@ -227,20 +286,24 @@ public struct FundsView: View {
     private var allocationExplanation: some View {
         HeldCard(padding: HeldSpacing.medium) {
             VStack(alignment: .leading, spacing: HeldSpacing.small) {
-                Label("How Held counts value", systemImage: "text.book.closed")
+                Label(L("How Keyvow counts value"), systemImage: "text.book.closed")
                     .font(.headline)
                     .foregroundStyle(HeldColor.accent)
                     .accessibilityAddTraits(.isHeader)
 
-                Text("Delivered orders count at their full order amount. Ordered, in-production, and shipped orders remain pending until delivery.")
+                Text(L("Charged is the gross order amount. A cancelled or fully refunded order moves its full amount to that category. For partial outcomes, only line items explicitly marked refunded or cancelled contribute their recorded line amounts."))
                     .heldBody()
                     .foregroundStyle(HeldColor.secondaryInk)
 
-                Text("For a partially shipped order, Held uses item amounts only when every line has a nonnegative amount and those amounts add up exactly to the order total. Delivered quantities are prorated per line. If that allocation is incomplete, the entire order amount stays pending rather than guessing.")
+                Text(L("Net delivered value excludes confirmed refunds and cancellations. Delivered orders without line items use the remaining order amount. With items, Keyvow prorates delivered quantities only when every line has a nonnegative amount and all line amounts add up exactly to the order total; otherwise unknown value stays pending."))
                     .heldBody()
                     .foregroundStyle(HeldColor.secondaryInk)
 
-                Text("Each currency has its own ledger. Held never invents an exchange rate or a combined total.")
+                Text(L("Refund requested or disputed shows the remaining unresolved order value separately. It is not a confirmed refund and can coexist with delivered value because no requested refund amount is stored."))
+                    .heldBody()
+                    .foregroundStyle(HeldColor.secondaryInk)
+
+                Text(L("Each currency has its own ledger. Keyvow never invents an exchange rate, refund amount, or combined total."))
                     .heldBody()
                     .foregroundStyle(HeldColor.secondaryInk)
             }
@@ -252,58 +315,9 @@ public struct FundsView: View {
         orders
             .filter { $0.currencyCode.rawValue == currency }
             .map { order in
-                let delivered = deliveredMinor(for: order)
-                return FundsOrderRow(
-                    order: order,
-                    deliveredMinor: delivered,
-                    pendingMinor: order.amountMinor - delivered,
-                    usesPartialFallback: order.fulfillmentStatus == .partiallyShipped && exactPartialDeliveredMinor(order: order) == nil
-                )
+                FundsOrderRow(order: order, value: AttentionEngine.fundsBreakdown(for: order))
             }
             .sorted { $0.order.orderedAt > $1.order.orderedAt }
-    }
-
-    /// Matches AttentionEngine's public funds calculation, including its
-    /// conservative fallback for partially allocated orders.
-    private func deliveredMinor(for order: HeldOrder) -> Int64 {
-        switch order.fulfillmentStatus {
-        case .delivered:
-            return order.amountMinor
-        case .partiallyShipped:
-            return exactPartialDeliveredMinor(order: order) ?? 0
-        case .ordered, .inProduction, .shipped:
-            return 0
-        }
-    }
-
-    private func exactPartialDeliveredMinor(order: HeldOrder) -> Int64? {
-        guard !order.items.isEmpty else { return nil }
-
-        var allocatedTotal: Int64 = 0
-        for item in order.items {
-            guard let amountMinor = item.amountMinor,
-                  amountMinor >= 0,
-                  item.quantity > 0 else {
-                return nil
-            }
-            allocatedTotal += amountMinor
-        }
-        guard allocatedTotal == order.amountMinor else { return nil }
-
-        var deliveredMinor: Int64 = 0
-        for item in order.items {
-            guard let amountMinor = item.amountMinor else { return nil }
-            let deliveredQuantity = item.status == .delivered
-                ? item.quantity
-                : min(item.quantity, max(0, item.deliveredQuantity))
-            var unrounded = Decimal(amountMinor)
-                * Decimal(deliveredQuantity)
-                / Decimal(item.quantity)
-            var rounded = Decimal()
-            NSDecimalRound(&rounded, &unrounded, 0, .plain)
-            deliveredMinor += NSDecimalNumber(decimal: rounded).int64Value
-        }
-        return min(order.amountMinor, max(0, deliveredMinor))
     }
 
     private func progressRatio(delivered: Int64, total: Int64) -> Double {
@@ -313,7 +327,7 @@ public struct FundsView: View {
 
     private func percentage(_ value: Double) -> String {
         let clamped = min(1, max(0, value.isFinite ? value : 0))
-        return "\(Int((clamped * 100).rounded()))%"
+        return localization.percentage(clamped)
     }
 
     private func badgeTone(for order: HeldOrder) -> BadgeTone {
@@ -332,9 +346,7 @@ public struct FundsView: View {
 
 private struct FundsOrderRow: Identifiable {
     let order: HeldOrder
-    let deliveredMinor: Int64
-    let pendingMinor: Int64
-    let usesPartialFallback: Bool
+    let value: OrderFundsBreakdown
 
     var id: String { order.id }
 }

@@ -15,10 +15,26 @@ on:
         description: "Apple Developer Team ID (signed IPA only)"
         required: false
         type: string
+        default: FLVKJ8ZLZV
       provisioning_profile_name:
         description: "Development provisioning profile name (signed IPA only)"
         required: false
         type: string
+      capture_native_screenshots:
+        description: "Also run native iPhone/iPad UI tests and export screenshots"
+        required: true
+        type: boolean
+        default: false
+      app_store_release:
+        description: "Run Apple Distribution archive/export (requires release secrets)"
+        required: true
+        type: boolean
+        default: false
+      upload_testflight:
+        description: "Upload the App Store IPA to TestFlight (release API secrets required)"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,7 +42,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     env:
       SCHEME: Held
@@ -36,11 +52,11 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Select Xcode 16
+      - name: Select latest stable Xcode 26
         run: |
           : > build.log
-          XCODE_APP=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
-          if [ -z "$XCODE_APP" ]; then echo "No Xcode 16 found on runner" >&2; ls /Applications | grep -i xcode; exit 1; fi
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -Ev 'beta|RC' | sort -V | tail -1)
+          if [ -z "$XCODE_APP" ]; then echo "No stable Xcode 26 found on runner" >&2; ls /Applications | grep -i xcode; exit 1; fi
           sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
 
@@ -51,14 +67,21 @@ jobs:
           cat "$PART_DIR"/part-* > "${ICON_BASE}.base64"
           base64 --decode < "${ICON_BASE}.base64" > "${ICON_BASE}.png"
           test -s "${ICON_BASE}.png"
-          echo "0133304076798e14d22f4a2ea8b869f891288b5cf1b7b794504778291765c1bb  ${ICON_BASE}.png" | shasum -a 256 -c -
+          echo "225f4f83470d92bb64de57fe6e8411794a9d0674524407cbb1ce67b3e1f66d56  ${ICON_BASE}.png" | shasum -a 256 -c -
 
       - name: Verify project and sources
         run: |
           test -f "$PROJECT/project.pbxproj"
           test -f Held/PrivacyInfo.xcprivacy
           test -f Held/Assets.xcassets/AppIcon.appiconset/Held-1024.png
+          test -f KeyvowShareExtension/Info.plist
+          test -f KeyvowShareExtension/PrivacyInfo.xcprivacy
+          test -f KeyvowShareExtension/KeyvowShareExtension.entitlements
           plutil -lint Held/PrivacyInfo.xcprivacy
+          plutil -lint Held/Held.entitlements
+          plutil -lint KeyvowShareExtension/Info.plist
+          plutil -lint KeyvowShareExtension/PrivacyInfo.xcprivacy
+          plutil -lint KeyvowShareExtension/KeyvowShareExtension.entitlements
 
       - name: Compile without signing
         if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.signed_device_ipa) }}
@@ -72,6 +95,39 @@ jobs:
             -sdk iphonesimulator \
             CODE_SIGNING_ALLOWED=NO \
             clean build 2>&1 | tee build.log
+
+      - name: Run unit tests on iOS Simulator
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.signed_device_ipa) }}
+        run: |
+          set -o pipefail
+          : > test.log
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' \
+            CODE_SIGNING_ALLOWED=NO \
+            test 2>&1 | tee test.log
+
+      - name: Archive Release without signing
+        if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.signed_device_ipa && !inputs.app_store_release) }}
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Keyvow-unsigned.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            clean archive 2>&1 | tee release-archive.log
+          APP_PATH="$RUNNER_TEMP/Keyvow-unsigned.xcarchive/Products/Applications/Held.app"
+          SHARE_PATH="$APP_PATH/PlugIns/KeyvowShareExtension.appex"
+          test -d "$APP_PATH"
+          test -d "$SHARE_PATH"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")" = "$BUNDLE_ID"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP_PATH/Info.plist")" = "Keyvow"
+          echo "Unsigned Release archive structure and Share Extension verified"
 
       - name: Validate signing inputs
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.signed_device_ipa }}
@@ -95,6 +151,7 @@ jobs:
           CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          SHARE_PROFILE_BASE64: ${{ secrets.IOS_SHARE_DEV_PROVISIONING_PROFILE_BASE64 }}
           KEYCHAIN_PASSWORD: ${{ runner.temp }}-held-keychain
         run: |
           security create-keychain -p "$KEYCHAIN_PASSWORD" held-build.keychain-db
@@ -112,6 +169,7 @@ jobs:
             -k "$KEYCHAIN_PASSWORD" held-build.keychain-db
           mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
           echo "$PROFILE_BASE64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/Held-Development.mobileprovision"
+          echo "$SHARE_PROFILE_BASE64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/Held-Share-Development.mobileprovision"
           rm -f "$RUNNER_TEMP/Held-Certificate.p12"
 
       - name: Archive signed iOS device app
@@ -119,8 +177,16 @@ jobs:
         env:
           TEAM_ID: ${{ inputs.team_id }}
           PROFILE_NAME: ${{ inputs.provisioning_profile_name }}
+          SHARE_PROFILE_NAME: Held Share Dev
         run: |
           set -o pipefail
+          # 双 target 签名：项目 Release 配置硬编码了 App Store 描述文件名，
+          # 单一 PROVISIONING_PROFILE_SPECIFIER 喂给两个 target 会让 Share Extension
+          # 因 AppID 不匹配失败。这里按 target 替换 pbxproj 里的描述文件名与签名身份。
+          sed -i '' "s/PROVISIONING_PROFILE_SPECIFIER = \"Held AppStore\";/PROVISIONING_PROFILE_SPECIFIER = \"$PROFILE_NAME\";/" Held.xcodeproj/project.pbxproj
+          sed -i '' "s/PROVISIONING_PROFILE_SPECIFIER = \"Held Share AppStore\";/PROVISIONING_PROFILE_SPECIFIER = \"$SHARE_PROFILE_NAME\";/" Held.xcodeproj/project.pbxproj
+          sed -i '' 's/CODE_SIGN_IDENTITY = "Apple Distribution";/CODE_SIGN_IDENTITY = "Apple Development";/' Held.xcodeproj/project.pbxproj
+          grep -n "PROVISIONING_PROFILE_SPECIFIER\|CODE_SIGN_IDENTITY" Held.xcodeproj/project.pbxproj
           xcodebuild \
             -project "$PROJECT" \
             -scheme "$SCHEME" \
@@ -129,8 +195,6 @@ jobs:
             -archivePath "$RUNNER_TEMP/Held.xcarchive" \
             DEVELOPMENT_TEAM="$TEAM_ID" \
             CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY='Apple Development' \
-            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
             clean archive | tee archive.log
 
       - name: Export development IPA
@@ -138,6 +202,8 @@ jobs:
         env:
           TEAM_ID: ${{ inputs.team_id }}
           PROFILE_NAME: ${{ inputs.provisioning_profile_name }}
+          SHARE_PROFILE_NAME: Held Share Dev
+          SHARE_BUNDLE_ID: com.held.groupbuy.ShareExtension
         run: |
           cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -150,7 +216,10 @@ jobs:
             <key>compileBitcode</key><false/>
             <key>destination</key><string>export</string>
             <key>provisioningProfiles</key>
-            <dict><key>$BUNDLE_ID</key><string>$PROFILE_NAME</string></dict>
+            <dict>
+              <key>$BUNDLE_ID</key><string>$PROFILE_NAME</string>
+              <key>$SHARE_BUNDLE_ID</key><string>$SHARE_PROFILE_NAME</string>
+            </dict>
           </dict>
           </plist>
           EOF
@@ -177,7 +246,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: held-simulator-build-log
-          path: build.log
+          path: |
+            build.log
+            test.log
+            release-archive.log
           if-no-files-found: warn
           retention-days: 14
 
@@ -228,3 +300,15 @@ jobs:
                 '```'
               ].join('\n')
             });
+
+  screenshots:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.capture_native_screenshots }}
+    uses: ./.github/workflows/ios-screenshots.yml
+
+  app_store_release:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.app_store_release }}
+    uses: ./.github/workflows/ios-release.yml
+    secrets: inherit
+    with:
+      team_id: ${{ inputs.team_id }}
+      upload_testflight: ${{ inputs.upload_testflight }}
