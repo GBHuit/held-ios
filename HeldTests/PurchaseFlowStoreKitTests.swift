@@ -58,7 +58,20 @@ final class PurchaseFlowStoreKitTests: XCTestCase {
         container.mainContext.insert(settings)
 
         let service = PurchaseService()
-        let purchased = await service.purchase(settings: settings)
+        // A purchase that waits on a real App Store sign-in never returns; give it
+        // 60 seconds so the check fails with a message instead of hanging the job.
+        let outcome: Bool? = await withCheckedContinuation { continuation in
+            let gate = ResumeOnce(continuation)
+            Task { @MainActor in gate.resume(await service.purchase(settings: settings)) }
+            Task {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+                gate.resume(nil)
+            }
+        }
+        let purchased = try XCTUnwrap(
+            outcome,
+            "购买 60 秒没有返回（StoreKit 测试配置可能没有生效，购买走到了真实 App Store）| Purchase did not return within 60 s (StoreKit test configuration likely not in effect)"
+        )
         XCTAssertTrue(purchased, "购买没有成功：\(service.errorMessage ?? service.statusMessage ?? "") | Purchase did not succeed")
         XCTAssertTrue(service.isPro, "购买后应当是 Pro | Must be Pro after purchase")
         XCTAssertTrue(settings.proUnlocked, "购买后设置里应当记为已解锁 | Settings must record the unlock after purchase")
@@ -66,5 +79,23 @@ final class PurchaseFlowStoreKitTests: XCTestCase {
         session.clearTransactions()
         await service.refreshEntitlements()
         XCTAssertFalse(service.isPro, "交易清空后不应再是 Pro | Must not be Pro after transactions are cleared")
+    }
+}
+
+/// Resumes a continuation exactly once, whichever side finishes first.
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool?, Never>?
+
+    init(_ continuation: CheckedContinuation<Bool?, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ value: Bool?) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: value)
     }
 }
