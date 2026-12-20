@@ -4,7 +4,7 @@ import Foundation
 /// The value must match `money-rules.json` at the repository root;
 /// `scripts/check_money_rules.py` enforces that before anything merges.
 enum FreeTier {
-    static let activeOrderLimit = 3
+    static let activeOrderLimit = 30
 
     static func canSaveActiveOrder(isProUnlocked: Bool, activeOrderCount: Int) -> Bool {
         isProUnlocked || activeOrderCount < activeOrderLimit
