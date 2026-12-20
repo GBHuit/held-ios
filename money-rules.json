@@ -1,0 +1,7 @@
+{
+  "_about": "Every value here is a product decision about money; changing any of them must be called out separately in the pull request. 这里每一项都是关于收钱的产品决定，改动任何一项都必须在 PR 里单独说明。",
+  "product_id": "held.pro",
+  "product_type": "NonConsumable",
+  "display_price_usd": "19.99",
+  "free_active_order_limit": 3
+}
