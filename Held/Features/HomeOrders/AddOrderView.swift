@@ -205,7 +205,7 @@ struct AddOrderView: View {
     }
 
     private var isAtActiveOrderLimit: Bool {
-        !isProUnlocked && orders.filter(\.isActive).count >= 3
+        !FreeTier.canSaveActiveOrder(isProUnlocked: isProUnlocked, activeOrderCount: orders.filter(\.isActive).count)
     }
 
     private var orderLimitSection: some View {
@@ -814,7 +814,7 @@ struct AddOrderView: View {
             let appSettings = try AppSettings.fetchOrCreate(context: modelContext)
             let persistedOrders = try modelContext.fetch(FetchDescriptor<HeldOrder>())
             let activeCount = persistedOrders.filter(\.isActive).count
-            guard purchaseService.isPro || appSettings.proUnlocked || activeCount < 3 else {
+            guard FreeTier.canSaveActiveOrder(isProUnlocked: purchaseService.isPro || appSettings.proUnlocked, activeOrderCount: activeCount) else {
                 validationMessage = L("Free includes up to 3 active orders. Upgrade for unlimited active orders, or resolve an existing order before saving.")
                 showingProUpgrade = true
                 return
