@@ -2,8 +2,10 @@ name: Merge gate
 
 # Runs on every pull request into main, before anything merges.
 # money-rules: the product ID, price, purchase type and free limit in code
-#   must match money-rules.json. build-and-test: the app compiles and every
-#   unit test passes (including the free-limit and purchase-path tests).
+#   must match money-rules.json. build-and-test: the app compiles and the unit
+#   tests pass, including the free-limit and product-ID tests. Not yet checked:
+#   the StoreKit purchase-flow tests (HeldTests/PurchaseFlowStoreKitTests) are
+#   excluded with -skip-testing below until they run on the runner.
 # Job names are meant to become required checks; do not rename them.
 
 on:
