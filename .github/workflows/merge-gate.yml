@@ -1,0 +1,91 @@
+name: Merge gate
+
+# Runs on every pull request into main, before anything merges.
+# money-rules: the product ID, price, purchase type and free limit in code
+#   must match money-rules.json. build-and-test: the app compiles and every
+#   unit test passes (including the free-limit and purchase-path tests).
+# Job names are meant to become required checks; do not rename them.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: merge-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  money-rules:
+    name: money-rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Check the money path against money-rules.json
+        run: python3 scripts/check_money_rules.py
+
+  build-and-test:
+    name: build-and-test
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      SCHEME: Held
+      PROJECT: Held.xcodeproj
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode 26
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | grep -Ev 'beta|RC' | sort -V | tail -1)
+          if [ -z "$XCODE_APP" ]; then echo "No stable Xcode 26 found on runner" >&2; ls /Applications | grep -i xcode; exit 1; fi
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: Restore and verify application icon
+        run: |
+          ICON_BASE="Held/Assets.xcassets/AppIcon.appiconset/Held-1024"
+          PART_DIR="${ICON_BASE}.base64.parts"
+          cat "$PART_DIR"/part-* > "${ICON_BASE}.base64"
+          base64 --decode < "${ICON_BASE}.base64" > "${ICON_BASE}.png"
+          test -s "${ICON_BASE}.png"
+          echo "225f4f83470d92bb64de57fe6e8411794a9d0674524407cbb1ce67b3e1f66d56  ${ICON_BASE}.png" | shasum -a 256 -c -
+
+      - name: Compile without signing
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -sdk iphonesimulator \
+            CODE_SIGNING_ALLOWED=NO \
+            clean build 2>&1 | tee build.log
+
+      - name: Run unit tests on iOS Simulator
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' \
+            -parallel-testing-enabled NO \
+            -resultBundlePath TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            test 2>&1 | tee test.log
+
+      - name: Summarise test results
+        if: always()
+        run: |
+          if [ -d TestResults.xcresult ]; then
+            xcrun xcresulttool get test-results summary --path TestResults.xcresult --compact || true
+          fi
+          grep -E "Test Case .* (passed|failed|skipped)|error: -\[|Executed [0-9]+ test" test.log || true
